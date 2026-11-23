@@ -30,7 +30,7 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, NamedTuple, Optional
 
-from hermes_cli.config import get_hermes_home
+from hermes_cli.config import DEFAULT_CONFIG, cfg_get, get_hermes_home, load_config_readonly
 
 from tools.process_registry_notifications import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
@@ -100,15 +100,9 @@ WATCH_GLOBAL_COOLDOWN_SECONDS = 30
 
 
 # --- systemd cgroup isolation for gateway-spawned local executors ------------------
-# Under a systemd gateway with MemoryMax, local background commands inherit the gateway's
-# cgroup, so a memory-heavy executor can get the ENTIRE gateway killed by systemd-oomd;
-# ``systemd-run --user --scope`` gives the worker its own transient cgroup. Usability is
-# probed and cached for a bounded TTL (binary present but user D-Bus absent in system services/containers).
-# A memory-heavy executor (Codex, tests, Node) can push the whole cgroup past MemoryMax and trigger
-# systemd-oomd to kill the ENTIRE gateway — taking down the messaging control plane and silently losing the
-# active turn. We probe whether ``systemd-run --user --scope`` is actually usable (the binary can
-# exist on the PATH while the user D-Bus session is unavailable — common for system services and
-# containers), and cache the verdict for a bounded TTL. See #70716.
+# Local workers can exhaust the gateway's cgroup and take down the control plane.
+# A transient user scope isolates each worker; probe and cache usability because
+# systemd-run can exist even when the user bus is unavailable. See #70716.
 _SYSTEMD_SCOPE_AVAILABLE: Optional[bool] = None
 _SYSTEMD_SCOPE_PROBE_LOCK = threading.Lock()
 _SYSTEMD_SCOPE_PROBED_AT = 0.0
@@ -120,23 +114,31 @@ _SYSTEMD_SCOPE_PROBE_TTL_SECONDS = 60.0
 _SYSTEMD_RUN_NO_EXPAND = True
 _MIN_WORKER_MEMORY_MAX_BYTES = 64 * 1024 * 1024
 _DEFAULT_WORKER_MEMORY_MAX_BYTES = 1024 * 1024 * 1024
-_WORKER_MEMORY_MAX_CAP_BYTES = 4 * 1024 * 1024 * 1024
 
 
 def _worker_memory_max_bytes() -> int:
-    """Finite per-worker cgroup limit that can never widen host risk.
-    ``TERMINAL_LOCAL_MEMORY_MAX_MB`` is honored only when it *tightens* the safe
-    bound (min of the gateway's cgroup-v2 ``memory.max`` and half of physical RAM,
-    capped at 4 GiB), so an oversized override cannot exceed the enclosing slice.
+    """Cap worker memory by the active profile's config and host bounds.
 
-    The proposed local-memory-guard environment override is honored when it tightens the safe bound, so this
-    isolation composes with PR #57121 instead of inventing a second knob.
+    The legacy ``TERMINAL_LOCAL_MEMORY_MAX_MB`` override can only tighten it.
     """
+    mib = 1024 * 1024
+    min_mib = _MIN_WORKER_MEMORY_MAX_BYTES // mib
+    default_mib = DEFAULT_CONFIG["terminal"]["local_worker_memory_max_mib"]
+    cap_mib = cfg_get(
+        load_config_readonly(), "terminal", "local_worker_memory_max_mib", default=default_mib,
+    )
+    if type(cap_mib) is not int or cap_mib < min_mib:
+        logger.warning(
+            "Invalid terminal.local_worker_memory_max_mib; expected an integer >= %d; using %d MiB",
+            min_mib, default_mib,
+        )
+        cap_mib = default_mib
+
     override_bound: Optional[int] = None
     override = os.getenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "").strip()
     if override:
         try:
-            parsed = int(override) * 1024 * 1024
+            parsed = int(override) * mib
         except ValueError:
             parsed = -1
         if parsed >= _MIN_WORKER_MEMORY_MAX_BYTES:
@@ -145,7 +147,7 @@ def _worker_memory_max_bytes() -> int:
             logger.warning(
                 "Ignoring invalid TERMINAL_LOCAL_MEMORY_MAX_MB=%r; "
                 "expected an integer representing at least %d MiB",
-                override, _MIN_WORKER_MEMORY_MAX_BYTES // (1024 * 1024))
+                override, min_mib)
     candidates: list[int] = []
     try:
         for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
@@ -166,14 +168,10 @@ def _worker_memory_max_bytes() -> int:
         physical_bytes = int(os.sysconf("SC_PHYS_PAGES")) * int(
             os.sysconf("SC_PAGE_SIZE")
         )
-        physical_bound = min(
-            _WORKER_MEMORY_MAX_CAP_BYTES,
-            max(_MIN_WORKER_MEMORY_MAX_BYTES, physical_bytes // 2),
-        )
-        candidates.append(physical_bound)
+        candidates.append(max(_MIN_WORKER_MEMORY_MAX_BYTES, physical_bytes // 2))
     except (OSError, ValueError, TypeError):
         pass
-    safe_bound = min(candidates) if candidates else _DEFAULT_WORKER_MEMORY_MAX_BYTES
+    safe_bound = min(cap_mib * mib, min(candidates, default=_DEFAULT_WORKER_MEMORY_MAX_BYTES))
     return min(override_bound, safe_bound) if override_bound else safe_bound
 
 
