@@ -271,6 +271,7 @@ terminal:
   temp_dir: ""      # Session temp root; empty = TMPDIR, else ~/.hermes/cache/terminal
   font_family: ""   # Desktop terminal font; e.g. "MesloLGS NF"
   timeout: 180      # Per-command timeout in seconds
+  local_worker_memory_max_mib: 4096  # Local Linux systemd worker memory ceiling in MiB
   home_mode: auto   # auto | real | profile — subprocess HOME policy
   env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
   client_env_passthrough: []  # Extra non-secret toolchain names (e.g. GEM_HOME) a local CLI/TUI session's tools take from its launching shell
@@ -278,6 +279,15 @@ terminal:
   modal_image: "nousresearch/hermes-sandbox:desktop"                 # Container image for Modal backend
   daytona_image: "nousresearch/hermes-sandbox:desktop"               # Container image for Daytona backend
 ```
+
+`terminal.local_worker_memory_max_mib` sets the hard memory ceiling for newly
+created local Linux worker scopes when Hermes uses systemd isolation. It is a
+whole number of MiB (minimum `64`, default `4096`); `8192` requests up to 8 GiB.
+Hermes still uses the lower of this ceiling, its current cgroup limit and half
+of physical RAM when those limits are detected. If neither is available, the
+limit is capped at 1 GiB. The legacy `TERMINAL_LOCAL_MEMORY_MAX_MB` environment
+variable can lower the limit but cannot raise it. This setting does not change
+already running scopes or other terminal backends.
 
 `terminal.temp_dir` controls where Hermes puts session temp artifacts on the
 local backend — background-process logs/pid/exit files, code-execution
