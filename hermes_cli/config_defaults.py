@@ -300,6 +300,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
         "timeout": 180,
+        # Per-worker systemd MemoryMax ceiling (MiB) for local Linux workers.
+        # Host limits and tighter legacy overrides still apply.
+        "local_worker_memory_max_mib": 4096,
         # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
         # = SIGTERM only.
         "daemon_term_grace_seconds": 2.0,
