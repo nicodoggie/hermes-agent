@@ -1930,7 +1930,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     def _make_adapter_auth_check(
         self, platform: Platform, profile_name: Optional[str] = None
-    ) -> Callable[[str, Optional[str], Optional[str]], bool]:
+    ) -> Callable[..., bool]:
         """Platform-bound auth callback for adapters (prompt-injection mitigation for fetched
         context); delegates to :meth:`_is_user_authorized`. ``profile_name`` binds a secondary to
         its scope; for the shared primary (None) the routed profile is stamped so its pairing store
@@ -1952,10 +1952,18 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         def check(
             user_id: str, chat_type: Optional[str] = None, chat_id: Optional[str] = None, *,
             is_bot: bool = False, thread_id: Optional[str] = None,
+            source: Optional[SessionSource] = None,
         ) -> bool:
             if not user_id:
                 return False
-            source = SessionSource(
+            if source is not None:
+                if (source.platform != platform or source.user_id != user_id
+                        or getattr(source, "profile_route_rejected", False)):
+                    return False
+                if profile_name and self._multiplex_on() and self._canonicalize(
+                        source, transport_profile=profile_name) is None:
+                    return False
+            source = source if source is not None else SessionSource(
                 platform=platform, chat_id=chat_id or "", chat_type=chat_type or "group",
                 user_id=user_id, thread_id=thread_id, is_bot=bool(is_bot), profile=profile_name,
             )

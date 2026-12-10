@@ -83,6 +83,7 @@ from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitiz
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
+from plugins.platforms.matrix.peer_admission import MatrixPeerAdmission
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
 logger = logging.getLogger(__name__)
@@ -729,6 +730,8 @@ class MatrixAdapter(BasePlatformAdapter):
         # which must not decide who approves tool calls on a secondary bot.
         self._allowed_user_ids: set[str] = _extra_csv_set(config, "allowed_users", "MATRIX_ALLOWED_USERS")
         self._allowed_room_ids: set[str] = set(self._allowed_rooms)
+        self._peer_admission = MatrixPeerAdmission(
+            config.extra, require_mention=self._configured_bool(config, "peer_require_mention") is not False)
         self._ignored_user_patterns: list[re.Pattern[str]] = []
         for pattern in _csv_set(_extra_or_secret(config.extra, "ignore_user_patterns", "MATRIX_IGNORE_USER_PATTERNS", "")):
             try:
@@ -1907,7 +1910,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _resolve_message_context(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict,
         relates_to: dict, mention_claimed: bool = False,
-        voice_gate: Optional[VoiceGate] = None) -> Optional[tuple]:
+        voice_gate: Optional[VoiceGate] = None, *, event_ts: float = 0) -> Optional[tuple]:
         """Shared mention/thread/DM gating. Returns (body, is_dm, chat_type, thread_id,
         display_name, source) or None when the message should be dropped. ``mention_claimed``
         marks a parked voice claimed by the sender's follow-up bare @mention; ``voice_gate`` is
@@ -1917,6 +1920,8 @@ class MatrixAdapter(BasePlatformAdapter):
         chat_type = "dm" if is_dm else "group"
         thread_id = _thread_root(relates_to)
         is_mentioned = mention_claimed or self._content_mentions_bot(body, source_content)
+        is_peer = not is_dm and sender in self._peer_admission.peer_ids
+        blocked = False
         if not is_dm:
             # Whitelist first: non-listed rooms are dropped even when @mentioned (DMs exempt).
             if self._allowed_rooms and room_id not in self._allowed_rooms:
@@ -1925,22 +1930,25 @@ class MatrixAdapter(BasePlatformAdapter):
                 return None
             is_free_room = room_id in self._free_rooms
             in_bot_thread = bool(thread_id and thread_id in self._threads)
-            if self._require_mention and not is_free_room and not in_bot_thread:
+            if (self._require_mention and not is_free_room and not in_bot_thread
+                    and not (is_peer and not self._peer_admission.require_mention)):
                 if not is_mentioned and not body.startswith("/"):
-                    if voice_gate is not None:  # parkable voice: a bare @mention may follow (Element X)
+                    if voice_gate is not None and not is_peer:  # bare @mention may follow (Element X)
                         self._parked_voices.park(room_id, sender, voice_gate, event_id, source_content, relates_to)
                     logger.debug(
                         "Matrix: ignoring message %s in %s — no @mention "
                         "(set MATRIX_REQUIRE_MENTION=false to disable)", event_id, room_id)
-                    return None
+                    blocked = True
             # thread_require_mention: even inside a bot thread require @mention — prevents
             # infinite reply loops when several bots share one thread.
             elif self._thread_require_mention and in_bot_thread and not is_free_room and not is_mentioned:
                 logger.debug(
                     "Matrix: ignoring message %s in thread %s — no @mention (thread_require_mention=true)",
                     event_id, thread_id)
-                return None
-        if is_mentioned and self._require_mention:
+                blocked = True
+        if blocked and not is_peer:
+            return None
+        if is_mentioned and (self._require_mention or is_peer):
             # Strip the mention from the reply text only: the quote block carries the
             # ``> <@bot:srv> ...`` reply pill, which _extract_reply_context parses later
             # for reply_to_author_id. A whole-body replace rewrote the pill to ``> <>``
@@ -1978,10 +1986,29 @@ class MatrixAdapter(BasePlatformAdapter):
         # bypass on) fails closed when the count is unknown.
         members = getattr(identity, "joined_member_count", None)
         source.shared_session = bool(is_dm and (members is None or members > 2))
+        if not is_dm and is_peer and self._peer_admission.buffer.config.enabled:
+            self._canonicalize(source)  # pin runtime audience before a gated message leaves ingress
+        if not is_dm and not self._peer_admission.admit(
+                source, check_authorized=self._is_sender_authorized, blocked=blocked,
+                is_mentioned=is_mentioned, body=body, event_ts=event_ts):
+            return None
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(room_id, event_id)
         return body, is_dm, chat_type, thread_id, display_name, source
+
+    def run_with_retained_context(self, agent, ctx, message, kwargs):
+        from .peer_turn import run_retained_turn
+        from agent.agent_init_session import agent_interface
+        db = agent_interface(agent)
+        partition = self._peer_admission.room_partition(ctx.source)
+        if not partition or db is None or partition != self._peer_admission.partition_key(
+                ctx.source.chat_id, db.scope.profile_dir):
+            return agent.run_conversation(message, **kwargs)
+        from plugins.platforms.matrix.tools import peer_tool_scope
+        with peer_tool_scope(self._peer_admission.buffer, db, ctx.source.chat_id, ctx.session_id):
+            return run_retained_turn(self._peer_admission.buffer, db, partition, ctx.session_id,
+                                     message, kwargs, agent.run_conversation)
 
     async def _extract_reply_context(
         self, room_id: str, body: str, relates_to: dict
@@ -2001,13 +2028,14 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _build_inbound_event(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict, relates_to: dict,
-        ctx: Optional[tuple] = None, **extra) -> Optional[MessageEvent]:
+        ctx: Optional[tuple] = None, *, event_ts: float = 0, **extra) -> Optional[MessageEvent]:
         """Gate + normalise an inbound event into a MessageEvent (None => drop). Text body may
         still change (reply-fallback strip); ``extra`` carries media fields / message_type.
         ``ctx`` is a pre-resolved ``_resolve_message_context`` result (media path gates before
         downloading); resolving it twice would double the read receipt / thread mark."""
         if ctx is None:
-            ctx = await self._resolve_message_context(room_id, sender, event_id, body, source_content, relates_to)
+            ctx = await self._resolve_message_context(
+                room_id, sender, event_id, body, source_content, relates_to, event_ts=event_ts)
         if ctx is None:
             return None
         body, _is_dm, _chat_type, _thread_id, display_name, source = ctx
@@ -2048,7 +2076,8 @@ class MatrixAdapter(BasePlatformAdapter):
                 self._background_read_receipt(room_id, event_id)  # the claim receipted the voice
                 return
         msg_event = await self._build_inbound_event(
-            room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to)
+            room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to,
+            event_ts=event_ts)
         if msg_event is None:
             return
         if msg_event.message_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
@@ -2093,7 +2122,7 @@ class MatrixAdapter(BasePlatformAdapter):
         try:
             ctx = await self._resolve_message_context(
                 room_id, sender, event_id, body, source_content, relates_to, mention_claimed=mention_claimed,
-                voice_gate=gate)
+                voice_gate=gate, event_ts=event_ts)
         finally:
             if gate is not None:
                 self._parked_voices.release(room_id, sender, gate)
@@ -3108,7 +3137,11 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
 def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
     """``apply_yaml_config_fn`` (#24849): config.yaml matrix: keys → MATRIX_* env (env wins; skipped under a
     multiplexed secondary profile's scope) + ``PlatformConfig.extra`` (extra-first readers)."""
-    return _apply_yaml_bridge(matrix_cfg, _YAML_BRIDGE)
+    seeded = _apply_yaml_bridge(matrix_cfg, _YAML_BRIDGE) or {}
+    for key in ("peer_agent_ids", "peer_reply_budget_per_human_message", "peer_require_mention", "peer_message_buffer"):
+        if key in matrix_cfg:
+            seeded[key] = matrix_cfg[key]
+    return seeded or None
 
 
 def _is_connected(config) -> bool:
@@ -3123,6 +3156,8 @@ def _is_connected(config) -> bool:
 
 
 def register(ctx) -> None:
+    from plugins.platforms.matrix.tools import register_tools
+    register_tools(ctx)
     from .adapter_hint import PLATFORM_HINT
     from .send_targets import SEND_ENTRY_KWARGS
     from .dashboard_card import DASHBOARD_CARD

@@ -1385,6 +1385,10 @@ class MessageRepository(Protocol):
         """Whether any row of the session, of any visibility, carries the platform message id."""
         ...
 
+    def input_receipt_row(self, session_id: SessionId, platform_message_id: str, receipt: str) -> Optional[tuple[MessageId, str]]:
+        """ID and stored content of the unobserved live or compacted inbound user row bearing this receipt."""
+        ...
+
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         """Whether an unobserved active or compaction-archived ``user`` row of the session carries ``display_metadata.gateway_input_owner == owner``."""
         ...
