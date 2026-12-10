@@ -94,3 +94,12 @@ def test_transcript_quoting_the_verification_marker_exports_verbatim_and_verifie
     assert quoted in path.read_text(encoding="utf-8")
     assert verify_export_file(path, session) == (True, "ok")
     assert quoted in render_session_markdown(session, include_verification=False)
+
+
+def test_transcript_with_carriage_returns_round_trips_and_verifies(tmp_path):
+    content = "progress 10%\rprogress 100%\r\nwindows line\r\nend"
+    session = _single_message_session(content)
+    path = write_session_markdown(session, tmp_path)
+
+    assert content.encode("utf-8") in path.read_bytes()
+    assert verify_export_file(path, session) == (True, "ok")
