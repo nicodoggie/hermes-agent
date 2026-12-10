@@ -745,6 +745,18 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return has_platform_message_id(holder, session_id, platform_message_id)
 
+    def input_receipt_row(self, session_id, platform_message_id, receipt):
+        """Only an inbound user row with this writer-issued receipt can prove inclusion."""
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            row = holder._read_one(
+                "SELECT id,content FROM messages WHERE session_id=? AND platform_message_id=? "
+                "AND role='user' AND observed=0 AND (active=1 OR compacted=1) "
+                "AND CASE WHEN json_valid(display_metadata) THEN "
+                "json_extract(display_metadata,'$.inbound_context_receipt') END=? ORDER BY id LIMIT 1",
+                (session_id, platform_message_id, receipt))
+            return (row[0], row[1]) if row else None
+
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         holder = self._store.holder()
         with _refusals(holder, session_id):

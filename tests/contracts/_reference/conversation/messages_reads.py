@@ -427,6 +427,16 @@ class MessageReadsMixin(MessageBase):
         transcript = self._transcript(scope, session_id)
         return transcript is not None and any(row.message.platform_message_id == platform_message_id for row in transcript.rows)
 
+    def input_receipt_row(self, session_id, platform_message_id, receipt):
+        transcript = self._transcript(self._backend.scope, session_id)
+        for row in transcript.rows if transcript else ():
+            m = row.message
+            if (m.role == "user" and not m.observed and row.visibility is not RowVisibility.REWOUND
+                    and m.platform_message_id == platform_message_id
+                    and (m.display_metadata or {}).get("inbound_context_receipt") == receipt):
+                return row.id, m.content
+        return None
+
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)

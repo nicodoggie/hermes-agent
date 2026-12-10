@@ -1197,7 +1197,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 agent._silence_marker_needs_reply = not silence_allowed(
                     ctx.persist_user_display_kind, ctx.reply_expected)
                 try:
-                    result = agent.run_conversation(api_message, **kwargs)
+                    # Resolve only the receiver, never an outbound adapter fallback. The adapter
+                    # gets the runtime writer separately; no profile lookup after routing.
+                    receiver = retained = None
+                    if (getattr(ctx.source.platform, "value", None) == "matrix"
+                            and ctx.source.chat_type == "group" and ctx.title_user_message
+                            and not ctx.title_user_message.lstrip().startswith("/")
+                            and not ctx.persist_user_display_kind and not ctx.scheduled_heartbeat):
+                        receiver = self._runner._intake_adapter_for(ctx.source)
+                        retained = getattr(type(receiver), "run_with_retained_context", None)
+                    result = (retained(receiver, agent, ctx, api_message, kwargs) if retained is not None
+                              else agent.run_conversation(api_message, **kwargs))
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:
