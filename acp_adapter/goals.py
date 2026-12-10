@@ -10,7 +10,7 @@ def _manager(state):
     from hermes_cli.goals import DEFAULT_MAX_TURNS, GoalManager, _get_session_db
     budget = (load_config().get('goals') or {}).get('max_turns', DEFAULT_MAX_TURNS)
     db = _get_session_db()
-    target = db.get_compression_tip(state.session_id) if db is not None else state.session_id
+    target = db.lineage.tip(state.session_id) if db is not None else state.session_id
     return GoalManager(target, default_max_turns=budget)
 
 

@@ -6,6 +6,8 @@ import pytest
 
 from tests.gateway.test_session_policy_verbs import _mutation, _owner
 
+pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")
+
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
@@ -50,11 +52,11 @@ async def test_app_server_refuses_unsendable_tier_without_committing(session, mo
                         'api_mode': 'codex_app_server'}))
     monkeypatch.setattr('agent.codex_service_tiers.ultrafast_offered', lambda *args, **kwargs: True)
     try:
-        before = db.get_session(ref.session_id)
+        before = db.sessions.get(ref.session_id)
         refused = await owner.dispatch(_mutation(db, ref, 'unsendable', 'service_tier', {'service_tier': 'ultrafast'}))
         assert refused['error']['data']['reason'] == 'fast_unavailable', refused
-        assert db.get_session(ref.session_id) == before
-        assert not db.list_meta_prefix('gateway.mutation.v1.')
+        assert db.sessions.get(ref.session_id) == before
+        assert not db.state_meta.list_prefix('gateway.mutation.v1.')
         # The app-server does have a word for priority; do not block its supported fast control.
         applied = await owner.dispatch(_mutation(db, ref, 'supported', 'service_tier', {'service_tier': 'fast'}))
         assert applied['result']['service_tier'] == 'priority', applied
@@ -71,26 +73,26 @@ async def test_tier_receipt_retry_cold_restore_fork_and_reset(session):
     store, db, authority, owner, ref, profile = session
     runner, live = authority.runner, authority.sessions[ref.session_id]
     try:
-        db.append_message(ref.session_id, role='user', content='cached prefix')
-        db._execute_write(lambda conn: conn.execute('UPDATE sessions SET system_prompt=? WHERE id=?',
-                                                     ('frozen system prompt', ref.session_id)))
-        before = db.get_messages(ref.session_id)
-        prompt = db.get_session(ref.session_id)['system_prompt']
+        from persistence.conversation.messages import NewMessage
+        db.messages.append(ref.session_id, NewMessage(role='user', content='cached prefix'))
+        db.sessions.update_system_prompt(ref.session_id, 'frozen system prompt')
+        before = db.messages.read_transcript(ref.session_id)
+        prompt = db.sessions.get(ref.session_id).system_prompt
         launch_request = policy_for_source(runner, live.source).request_json
         request = _mutation(db, ref, 'speed-1', 'service_tier', {'service_tier': 'cold'})
         runner._set_session_service_tier_override(live.route, 'priority')
         applied = await owner.dispatch(request)
         assert 'result' in applied, applied
         assert applied['result']['service_tier'] == 'cold'
-        revision = db.get_session(ref.session_id)['runtime_revision']
+        revision = db.sessions.get(ref.session_id).runtime_revision
         assert (await owner.dispatch(request))['result'] == applied['result']
-        assert db.get_session(ref.session_id)['runtime_revision'] == revision
+        assert db.sessions.get(ref.session_id).runtime_revision == revision
         assert _info(authority, ref)['service_tier'] == 'cold'
         resumed = await owner.dispatch({'id': 'resume', 'method': 'session.resume',
                                         'params': {'session_id': ref.session_id}})
         assert resumed['result']['info']['service_tier'] == 'cold'
-        assert db.get_messages(ref.session_id) == before
-        assert db.get_session(ref.session_id)['system_prompt'] == prompt
+        assert db.messages.read_transcript(ref.session_id) == before
+        assert db.sessions.get(ref.session_id).system_prompt == prompt
         # Followed profile edits cannot erase a committed session pick.
         profile['agent']['service_tier'] = 'normal'
         authority.sessions.pop(ref.session_id)
@@ -123,20 +125,20 @@ async def test_tier_refusal_is_atomic_and_normal_can_disable_on_unsupported_rout
         for value, reason in [('fast', 'fast_unavailable'), ('auto', 'fast_unavailable'),
                               ('cold', 'fast_unavailable'), ('ultrafast', 'fast_unavailable'),
                               ('typo', 'invalid_params'), (True, 'invalid_params')]:
-            before = db.get_session(ref.session_id)
+            before = db.sessions.get(ref.session_id)
             result = await owner.dispatch(_mutation(db, ref, str(value), 'service_tier', {'service_tier': value}))
             assert result['error']['data']['reason'] == reason, result
-            assert db.get_session(ref.session_id) == before
-            assert not db.list_meta_prefix('gateway.mutation.v1.')
+            assert db.sessions.get(ref.session_id) == before
+            assert not db.state_meta.list_prefix('gateway.mutation.v1.')
         result = await owner.dispatch(_mutation(db, ref, 'disable', 'service_tier', {'service_tier': 'normal'}))
         assert 'result' in result, result
         assert _info(authority, ref)['service_tier'] == ''
         profile['model']['base_url'] = 'https://api.openai.com/v1'
         monkeypatch.setattr('agent.codex_service_tiers.ultrafast_offered', lambda *a, **k: False)
-        before = db.get_session(ref.session_id)
+        before = db.sessions.get(ref.session_id)
         result = await owner.dispatch(_mutation(db, ref, 'no-entitlement', 'service_tier', {'service_tier': 'ultrafast'}))
         assert result['error']['data']['reason'] == 'fast_unavailable'
-        assert db.get_session(ref.session_id) == before
+        assert db.sessions.get(ref.session_id) == before
     finally:
         await owner.close()
         store.close_all_db_handles()
@@ -149,7 +151,7 @@ async def test_followed_account_eligibility_is_owner_scoped_and_other_session_is
     store, db, authority, owner, ref, profile = session
     sibling = create_local_session(authority, owner.actor, dict(
         request_id='untouched', source='gui', cwd=str(tmp_path), toolsets=[], follow_profile_config=True))
-    before = db.get_session(sibling.session_id)
+    before = db.sessions.get(sibling.session_id)
     reads = []
 
     def offered(*args, **kwargs):
@@ -165,7 +167,7 @@ async def test_followed_account_eligibility_is_owner_scoped_and_other_session_is
         refused = await owner.dispatch(_mutation(db, ref, 'ineligible', 'service_tier', {'service_tier': 'ultrafast'}))
         assert refused['error']['data']['reason'] == 'fast_unavailable', refused
         assert reads == [(authority.profile_id, 'eligible-account'), (authority.profile_id, 'ineligible-account')]
-        assert db.get_session(sibling.session_id) == before
+        assert db.sessions.get(sibling.session_id) == before
         assert _info(authority, sibling)['service_tier'] == ''
         assert _info(authority, ref)['service_tier'] == 'ultrafast'
     finally:

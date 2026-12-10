@@ -315,6 +315,9 @@ async def test_cancel_during_queued_human_notification_preserves_fifo_and_pauses
 @pytest.mark.asyncio
 async def test_inprocess_goal_follows_compression_target_on_cold_load(tmp_path, monkeypatch):
     from hermes_cli.goals import migrate_goal_to_session
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.core.identity import SessionId
     from tests.acp_adapter.test_config_options import runtime, values
 
     def runtime_agent():
@@ -324,26 +327,27 @@ async def test_inprocess_goal_follows_compression_target_on_cold_load(tmp_path, 
 
     manager = SessionManager(agent_factory=runtime_agent)
     db = manager._get_db()
+    assert db is not None
     agent = HermesACPAgent(session_manager=manager)
     agent.on_connect(CaptureConn())
     state = manager.create_session(cwd=str(tmp_path))
-    root, child = state.session_id, 'compressed-goal-tip'
+    root, child = state.session_id, SessionId('compressed-goal-tip')
     await agent.set_config_option('reasoning', root, 'high')
     await agent.set_config_option('fast', root, 'fast')
-    db.append_message(root, role='user', content='archived parent context')
+    db.messages.append(root, NewMessage(role='user', content='archived parent context'))
     GoalManager(root).set('Finish after compaction')
     # Production publishes the agent's init metadata, without ACP selector choices.
     holder = 'compression-selector-fixture'
-    assert db.try_acquire_compression_lock(root, holder)
+    assert db.coordination.try_acquire_compression_lock(session_id=root, holder=holder)
     try:
-        db.publish_compression_child(parent_session_id=root, child_session_id=child, source='acp',
-            model=state.model, model_config={'max_iterations': 90,
-                'reasoning_config': {'enabled': True, 'effort': 'high'}, 'max_tokens': None,
-                'service_tier': 'priority'},
-            messages=[{'role': 'user', 'content': 'compressed context'}],
-            compression_lock_holder=holder)
+        db.lineage.publish_compression_child(
+            root, CompressionChild(session_id=child, source='acp', model=state.model,
+                model_config={'max_iterations': 90,
+                    'reasoning_config': {'enabled': True, 'effort': 'high'}, 'max_tokens': None,
+                    'service_tier': 'priority'}),
+            [NewMessage(role='user', content='compressed context')], compression_lock_holder=holder)
     finally:
-        db.release_compression_lock(root, holder)
+        db.coordination.release_compression_lock(session_id=root, holder=holder)
     assert migrate_goal_to_session(root, child, reason='fixture compression')
     state.agent.session_id = child
     agent._handle_slash_command('/goal pause', state)
@@ -386,4 +390,4 @@ async def test_inprocess_goal_follows_compression_target_on_cold_load(tmp_path, 
     assert restored.agent.reasoning_config == {'enabled': True, 'effort': 'high'}
     assert restored.agent.service_tier == 'priority'
     assert restored.history[0]['content'] == 'compressed context'
-    assert db.get_session(root)['end_reason'] == 'compression'
+    assert db.sessions.get(root).end_reason == 'compression'

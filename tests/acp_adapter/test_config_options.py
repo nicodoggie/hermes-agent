@@ -25,8 +25,8 @@ def runtime():
 
 @pytest.mark.asyncio
 async def test_inprocess_sdk_options_text_and_independent_cold_fork(tmp_path, monkeypatch):
-    from hermes_state import SessionDB
-    with SessionDB(tmp_path / "state.db") as db:
+    from persistence_assembly import open_persistence, profile_scope
+    with open_persistence(profile_scope(home=tmp_path)) as db:
         manager = SessionManager(agent_factory=runtime, db=db)
         agent = HermesACPAgent(session_manager=manager)
         conn = CaptureConn()
@@ -82,7 +82,7 @@ async def test_inprocess_sdk_options_text_and_independent_cold_fork(tmp_path, mo
         monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **kw: ModelSwitchResult(
             success=True, target_provider="custom", new_model="local-model"))
         empty = await agent.new_session(cwd=str(tmp_path))
-        assert db.get_session(empty.session_id) is None
+        assert db.sessions.get(empty.session_id) is None
         # A newly paid profile default must not enable fast mode during a session model change.
         def changed_default(**kwargs):
             agent = runtime()
@@ -93,7 +93,7 @@ async def test_inprocess_sdk_options_text_and_independent_cold_fork(tmp_path, mo
 
         monkeypatch.setattr(manager, "_make_agent", changed_default)
         await agent.set_config_option("model", empty.session_id, "custom:local-model")
-        assert db.get_session(empty.session_id)["model"] == "local-model"
+        assert db.sessions.get(empty.session_id).model == "local-model"
         assert manager.get_session(empty.session_id).agent.service_tier is None
         assert "service_tier" not in manager.get_session(empty.session_id).agent.request_overrides
         await agent.set_session_model("custom:local-model", sid)
@@ -119,7 +119,7 @@ async def test_embedded_controls_reach_real_loopback_request_on_cold_restore(tmp
     import json
     from acp import text_block
     from hermes_constants import get_hermes_home
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
     config = {'model': {'default': 'gpt-6.1-sol', 'provider': 'openai-api'},
               'platform_toolsets': {'acp': []}, 'agent': {'service_tier': 'normal'},
               'auxiliary': {'title_generation': {'enabled': False}}}
@@ -135,7 +135,7 @@ async def test_embedded_controls_reach_real_loopback_request_on_cold_restore(tmp
         return send(client, request, **kwargs)
 
     monkeypatch.setattr(httpx.Client, 'send', loopback)
-    with SessionDB(tmp_path / 'state.db') as db:
+    with open_persistence(profile_scope(home=tmp_path)) as db:
         manager = SessionManager(db=db)
         agent = HermesACPAgent(session_manager=manager)
         sid = (await agent.new_session(cwd=str(tmp_path))).session_id
