@@ -75,3 +75,22 @@ def test_verify_export_file_checks_count_and_sha(tmp_path):
     assert "sha256" in reason
 
 
+def _single_message_session(content):
+    message = {"role": "tool", "name": "read_file", "content": content, "created_at": 1783331697.0}
+    return _session(messages=[message], message_count=1)
+
+
+def test_transcript_quoting_the_verification_marker_exports_verbatim_and_verifies(tmp_path):
+    # A session that read this exporter's source quotes its placeholder, heading and SHA line.
+    quoted = (
+        '_SHA_PLACEHOLDER = "__SHA256_PLACEHOLDER__"\n'
+        "\n## Export verification\n\n"
+        "- SHA256 of exported body: `__SHA256_PLACEHOLDER__`\n"
+        "- SHA256 of exported body: `" + "0" * 64 + "`"
+    )
+    session = _single_message_session(quoted)
+    path = write_session_markdown(session, tmp_path)
+
+    assert quoted in path.read_text(encoding="utf-8")
+    assert verify_export_file(path, session) == (True, "ok")
+    assert quoted in render_session_markdown(session, include_verification=False)
