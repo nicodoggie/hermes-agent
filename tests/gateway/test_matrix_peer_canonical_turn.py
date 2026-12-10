@@ -187,7 +187,7 @@ def test_process_exit_after_real_turn_insert_releases_lease_without_replay(tmp_p
             agent._title_generated=True
             run_retained_turn(buffer,db,'r','sid','ask',{'persist_user_platform_id':'event'},agent.run_conversation)
         """)
-    proc = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=45, capture_output=True,
+    proc = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=45, capture_output=True, check=False,
                           env={**os.environ, "HERMES_HOME":str(tmp_path / "runtime")})
     assert proc.returncode == 27, proc.stderr.decode(errors="replace")
     buffer = MatrixPeerBuffer(tmp_path / "intake" / "buffer.db", PeerBufferConfig(enabled=True,auto_clear=True))

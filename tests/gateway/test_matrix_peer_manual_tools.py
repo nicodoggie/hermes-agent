@@ -99,7 +99,7 @@ def test_registered_manual_tools_reopen_rotate_page_and_isolate(tmp_path, monkey
             with peer_tool_scope(buffer, db, "!r", "rotated"):
                 result = handle_function_call("matrix_ack_peer_messages", {"batch_id":batch})
                 assert json.loads(result)["acknowledged"] == 1, result
-        """), str(path), str(home), oldest], capture_output=True, timeout=40)
+        """), str(path), str(home), oldest], capture_output=True, timeout=40, check=False)
     assert child.returncode == 0, child.stderr.decode(errors="replace")
 
 
