@@ -13,6 +13,9 @@ from typing import Any, Iterator
 # "Never set here" (falls back to os.environ for CLI/cron) vs "" = explicitly cleared (no fallback).
 _UNSET: Any = object()
 
+# Stable identity across separately loaded profile plugin modules. Never sourced from environment.
+_MATRIX_PEER_TOOL_SCOPE: ContextVar[Any] = ContextVar("matrix_peer_tool_scope", default=None)
+
 # Process-level latch: has set_session_vars() ever bound a session?  When engaged, the subprocess
 # env bridge treats ContextVars as authoritative and an _UNSET var as "no session in THIS task".
 _session_context_engaged: bool = False

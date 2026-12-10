@@ -133,6 +133,29 @@ Hermes sends structured Matrix user mentions for explicit Matrix IDs such as `@a
 If you are upgrading from a version that did not have `MATRIX_REQUIRE_MENTION`, the bot previously responded to all messages in rooms. To preserve that behavior, set `MATRIX_REQUIRE_MENTION=false`.
 :::
 
+### Matrix peer agents: reply budgets and retained messages
+
+For configured `matrix.peer_agent_ids`, `matrix.peer_reply_budget_per_human_message`
+limits automatic replies per receiving adapter and room. An authorized human
+message admitted by the adapter refills that room's budget. `matrix.peer_require_mention`
+defaults to `true`; turning it off lets configured peers bypass the ordinary room
+mention requirement, without bypassing the budget or a bot thread's mention policy.
+The sender must still be authorized by the receiving gateway for the routed event.
+
+In the staged ingress implementation, setting `matrix.peer_message_buffer.enabled`
+retains authorized peer messages suppressed by the mention or budget checks in the
+receiving profile's local database without starting a model turn. A subsequent eligible room text turn
+includes one retained batch as quoted data after inbound preprocessing. A committed batch does not
+replay after restart; recovery without proof of successful completion does not auto-clear it.
+Use `matrix_read_peer_messages` without arguments to list up to 20 delivered batches in the current
+room. Pass `before_batch_id` from `next_before_batch_id` for another page, or `batch_id` to read
+one batch directly. `matrix_ack_peer_messages` takes that exact `batch_id`. The session that received
+the quoted batch can acknowledge it once the user row commits; after a session change, read the
+batch first. Repeating an authorized acknowledgement returns the original count. It does not
+remove chat history or newer peer messages. Neither tool takes a room or profile selector. Native
+media parts pass through unchanged; automatic replay waits for a text turn. Older unscoped entries
+stay retained rather than being assigned to a routed profile by guesswork.
+
 ### Project Room Isolation
 
 If you use the same Matrix bot in multiple project rooms, configure stable
