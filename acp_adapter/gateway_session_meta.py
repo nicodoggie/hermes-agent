@@ -45,11 +45,22 @@ COMMANDS: dict[str, tuple[str, str | None]] = {
 }
 
 
-def available_commands_update() -> AvailableCommandsUpdate:
-    return AvailableCommandsUpdate(session_update="available_commands_update", available_commands=[
+def available_commands_update(catalog: dict | None = None) -> AvailableCommandsUpdate:
+    commands = [
         AvailableCommand(name=name, description=description,
                          input=UnstructuredCommandInput(hint=hint) if hint else None)
-        for name, (description, hint) in COMMANDS.items()])
+        for name, (description, hint) in COMMANDS.items()]
+    if catalog:
+        skills = catalog.get("skills", {})
+        seen = set(COMMANDS)
+        for token, description in catalog.get("pairs", ()):
+            if token not in skills:
+                continue
+            name = token.lstrip("/")
+            if name and name not in seen:
+                seen.add(name)
+                commands.append(AvailableCommand(name=name, description=description))
+    return AvailableCommandsUpdate(session_update="available_commands_update", available_commands=commands)
 
 
 def help_text() -> str:

@@ -53,6 +53,26 @@ async def test_new_session_carries_picker_modes_provenance_and_commands(daemon, 
 
 @pytest.mark.platforms('linux')
 @pytest.mark.asyncio
+async def test_editor_advertises_and_runs_session_skill(daemon, tmp_path, model_peer):
+    skill = daemon[0] / 'skills' / 'acp-wire-probe'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text(
+        '---\nname: acp-wire-probe\ndescription: Disposable editor skill\n---\n'
+        '# Probe\nWS_SHARED ACP_SKILL_BODY\n', encoding='utf-8')
+    async with editor(daemon, tmp_path) as acp:
+        await acp.rpc('initialize', protocolVersion=1, clientCapabilities={})
+        sid = (await acp.rpc('session/new', cwd=str(tmp_path), mcpServers=[]))['result']['sessionId']
+        assert 'LOCAL_ACK_WS_SHARED' in await _reply(acp, sid, '/acp-wire-probe ACP_SKILL_ARG')
+        assert len(model_peer.requests) == 1
+        prompt = str(model_peer.requests[0]['messages'][-1]['content'])
+        assert 'ACP_SKILL_BODY' in prompt and 'ACP_SKILL_ARG' in prompt
+        await async_wait_until(lambda: _updates(acp, sid, 'available_commands_update'))
+        advertised = _updates(acp, sid, 'available_commands_update')[-1]['availableCommands']
+        assert {'help', 'compress', 'acp-wire-probe'} <= {row['name'] for row in advertised}
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.asyncio
 async def test_editor_commands_reply_and_turns_report_usage_and_title(daemon, tmp_path):
     async with editor(daemon, tmp_path) as acp:
         await acp.rpc('initialize', protocolVersion=1, clientCapabilities={})

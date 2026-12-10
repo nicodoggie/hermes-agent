@@ -323,9 +323,21 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def _after_attach(self, session_id, editor_id):
         from acp_adapter.gateway_session_meta import available_commands_update
+        from hermes_cli.gateway_client import GatewayClientError
         await asyncio.sleep(0)  # after the session reply: the editor routes updates by a known id
+        conn = self._conn
+        if conn is None:
+            return
         try:
-            await self._conn.session_update(session_id=editor_id, update=available_commands_update())
+            catalog = None
+            try:
+                # Discover on the owner: it scopes the skill catalog to this session's workspace.
+                catalog = await (await self._client()).rpc("commands.catalog", session_id=session_id, _timeout=3)
+            except (GatewayClientError, TimeoutError):
+                logger.debug("ACP skill discovery unavailable; keeping built-in commands", exc_info=True)
+            if self._conn is not conn:
+                return
+            await conn.session_update(session_id=editor_id, update=available_commands_update(catalog))
             await self._project_usage(session_id, editor_id,
                                       await (await self._client()).rpc("session.stats", session_id=session_id))
         except Exception:
