@@ -17,8 +17,10 @@ from typing import Any
 from hermes_cli.timefmt import coerce_epoch
 
 EXPORTER_VERSION = "hermes sessions export (md/qmd) v1"
-_SHA_LINE_RE = re.compile(r"- SHA256 of exported body: `([0-9a-f]{64})`")
-_SHA_PLACEHOLDER = "__SHA256_PLACEHOLDER__"
+# The SHA line is always the file's last line. Anchor to it: transcript text may quote the
+# marker, the heading, or this module's source, and must stay out of digest substitution.
+_SHA_LINE = "- SHA256 of exported body: `{}`\n"
+_SHA_LINE_RE = re.compile(r"^- SHA256 of exported body: `([0-9a-f]{64})`\n\Z", re.MULTILINE)
 _VERIFICATION_HEADING = "## Export verification"
 
 
@@ -114,7 +116,6 @@ def _export_body_without_hash(session: dict[str, Any], *, fmt: str, exported_at:
         f"- Exported messages: `{message_count}`",
         f"- Source DB message count at export: `{session.get('message_count', message_count)}`",
         f"- Exported at: `{exported_iso}`",
-        f"- SHA256 of exported body: `{_SHA_PLACEHOLDER}`",
     ]
     return "\n".join(parts).rstrip() + "\n"
 
@@ -131,10 +132,10 @@ def render_session_markdown(
     _check_fmt(fmt)
     body = _export_body_without_hash(session, fmt=fmt, exported_at=time.time())
     if not include_verification:
-        return body.split(f"\n{_VERIFICATION_HEADING}\n", 1)[0].rstrip() + "\n"
+        return body.rsplit(f"\n{_VERIFICATION_HEADING}\n", 1)[0].rstrip() + "\n"
     # The digest covers the body with the SHA line set to `pending`, which is what verify recomputes.
-    digest_body = body.replace(f"`{_SHA_PLACEHOLDER}`", "`pending`")
-    return body.replace(_SHA_PLACEHOLDER, hashlib.sha256(digest_body.encode("utf-8")).hexdigest())
+    digest = hashlib.sha256((body + _SHA_LINE.format("pending")).encode("utf-8")).hexdigest()
+    return body + _SHA_LINE.format(digest)
 
 
 def safe_session_filename(session: dict[str, Any], *, fmt: str = "md") -> str:
@@ -156,7 +157,7 @@ def verify_export_file(path: Path | str, session: dict[str, Any]) -> tuple[bool,
     match = _SHA_LINE_RE.search(text)
     if not match:
         return False, "sha256 marker missing"
-    digest_body = _SHA_LINE_RE.sub("- SHA256 of exported body: `pending`", text)
+    digest_body = text[: match.start()] + _SHA_LINE.format("pending")
     if hashlib.sha256(digest_body.encode("utf-8")).hexdigest() != match.group(1):
         return False, "sha256 mismatch"
     if f"- Exported messages: `{_message_count(session)}`" not in text:
