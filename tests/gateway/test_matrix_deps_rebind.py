@@ -33,6 +33,9 @@ def _fake_mautrix_types():
 @pytest.fixture
 def fresh_dependency_boundary(monkeypatch):
     """Exercise the real importer after PM admits the SDK."""
+    # The qualification interpreter has the whole Matrix extra installed. Force the partial-
+    # install branch this fixture exercises, or ensure_matrix_deps correctly skips rebinding.
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ("asyncpg",) if extra == "matrix" else ())
     monkeypatch.setattr(pm_extras, "ensure_import", lambda *a, **kw: None)
     monkeypatch.delenv("MATRIX_E2EE_MODE", raising=False)
     monkeypatch.delenv("MATRIX_ENCRYPTION", raising=False)
