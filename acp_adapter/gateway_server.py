@@ -322,24 +322,27 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 "config_options": options}
 
     async def _after_attach(self, session_id, editor_id):
-        from acp_adapter.gateway_session_meta import available_commands_update
+        from acp_adapter.gateway_session_meta import COMMANDS, available_commands_update
         from hermes_cli.gateway_client import GatewayClientError
         await asyncio.sleep(0)  # after the session reply: the editor routes updates by a known id
         conn = self._conn
         if conn is None:
             return
         try:
-            catalog = None
+            # Built-in commands first: they need no gateway round trip, so an unreachable or
+            # restarting owner can neither withhold them nor be reconnected to on their behalf.
+            await conn.session_update(session_id=editor_id, update=available_commands_update())
+            await self._project_usage(session_id, editor_id,
+                                      await (await self._client()).rpc("session.stats", session_id=session_id))
             try:
                 # Discover on the owner: it scopes the skill catalog to this session's workspace.
                 catalog = await (await self._client()).rpc("commands.catalog", session_id=session_id, _timeout=3)
             except (GatewayClientError, TimeoutError):
                 logger.debug("ACP skill discovery unavailable; keeping built-in commands", exc_info=True)
-            if self._conn is not conn:
                 return
-            await conn.session_update(session_id=editor_id, update=available_commands_update(catalog))
-            await self._project_usage(session_id, editor_id,
-                                      await (await self._client()).rpc("session.stats", session_id=session_id))
+            update = available_commands_update(catalog)
+            if self._conn is conn and len(update.available_commands) > len(COMMANDS):
+                await conn.session_update(session_id=editor_id, update=update)
         except Exception:
             # Boundary: a detached editor or a refused read is not the attach's failure.
             logger.debug("ACP post-attach notices for %s not delivered", session_id, exc_info=True)
