@@ -69,11 +69,10 @@ def test_sessions_export_verified_delete_with_carriage_returns_in_tool_output(mo
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
-    db.create_session("cr-session", "cli")
-    db.append_message("cr-session", "user", "fetch it")
-    db.append_message("cr-session", "tool", "Downloading 10%\r50%\r100%\nsaved a\r\nb", tool_name="terminal")
-    db.close()
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "cr-session", "cli")
+        seed_messages(db, "cr-session", {"role": "user", "content": "fetch it"},
+                      {"role": "tool", "content": "Downloading 10%\r50%\r100%\nsaved a\r\nb", "tool_name": "terminal"})
     monkeypatch.setattr(sys, "argv", [
         "hermes", "sessions", "export", "--format", "md",
         "--session-id", "cr-session", "--delete-after-verified", "--yes",
@@ -88,11 +87,8 @@ def test_sessions_export_verified_delete_with_carriage_returns_in_tool_output(mo
     files = list((tmp_path / "exports").glob("*.md"))
     assert len(files) == 1
     assert "Downloading 10%\r50%\r100%\nsaved a\r\nb" in files[0].read_bytes().decode("utf-8")
-    db = SessionDB(db_path=path, read_only=True)
-    try:
-        assert db.get_session("cr-session") is None
-    finally:
-        db.close()
+    with open_persistence_reader(path) as db:
+        assert db.sessions.get("cr-session") is None
 
 
 def test_sessions_export_redact_scrubs_secrets(monkeypatch, tmp_path):
