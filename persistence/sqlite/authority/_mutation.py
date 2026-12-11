@@ -120,7 +120,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     if operation == 'compress':
         from ._mutation_publish import compress_in_transaction
         return compress_in_transaction(holder, conn, session_id, payload, prepared)
-    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'}:
+    if operation in {'model', 'reasoning', 'service_tier', 'workspace', 'editor_mcp', 'edit_policy'}:
         from ._runtime_picks import POLICY_HANDLERS
         return POLICY_HANDLERS[operation](holder, conn, session_id, payload, prepared)
     if operation == 'branch':

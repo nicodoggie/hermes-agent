@@ -15,6 +15,8 @@ VALID = [
     ("branch", {"title": "b", "through_message_id": 3, "mcp_servers": {"fingerprint": "f"}}, rt.Branch(title="b", through_message_id=3, mcp_servers_fingerprint="f")),
     ("reasoning", {"effort": None}, rt.ReasoningPick(None)),
     ("reasoning", {"effort": "XHigh"}, rt.ReasoningPick("XHigh")),
+    ("service_tier", {"service_tier": "fast"}, rt.ServiceTierPick("fast")),
+    ("service_tier", {"service_tier": "normal"}, rt.ServiceTierPick("normal")),
     ("workspace", {"cwd": "/w"}, rt.Workspace("/w")),
     ("editor_mcp", {"mcp_servers": {"fingerprint": "f"}}, rt.EditorMcp("f")),
     ("edit_policy", {"policy": "session"}, rt.EditPolicy("session")),
@@ -31,7 +33,7 @@ VALID = [
 
 INVALID = [
     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
-    ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
+    ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}), ("service_tier", {"service_tier": "warp"}), ("service_tier", {"service_tier": 1}),
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
     ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
@@ -50,8 +52,8 @@ def test_parse_mutation_refuses_what_validate_action_refuses(operation, payload)
         rt.parse_mutation(operation, payload)
 
 
-def test_the_union_is_closed_over_fourteen_operations():
-    assert len({command.operation for _op, _payload, command in VALID}) == 14
+def test_the_union_is_closed_over_fifteen_operations():
+    assert len({command.operation for _op, _payload, command in VALID}) == 15
     assert {cls.operation for cls in rt.MutationCommand.__args__} == {command.operation for _op, _payload, command in VALID}
 
 

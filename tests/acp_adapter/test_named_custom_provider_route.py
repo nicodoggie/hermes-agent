@@ -206,8 +206,9 @@ def test_switch_model_never_pins_the_endpoint_for_an_unknown_provider(monkeypatc
     agent = HermesACPAgent(session_manager=_SM())
     # A resume that fell back leaves provider empty; that must not keep the stale base_url
     # while the switch hands the new provider's credentials to _make_agent.
-    state = SimpleNamespace(session_id="s1", cwd=".", model="some-model",
-                            agent=_agent(provider="", provider_route=None, base_url="http://wrong/v1"))
+    from acp_adapter.session import SessionState
+    state = SessionState(session_id="s1", cwd=".", model="some-model",
+                         agent=_agent(provider="", provider_route=None, base_url="http://wrong/v1"))
     agent._switch_model(state, "custom:gw:some-model", keep_endpoint=True)
     assert "base_url" not in made  # endpoint re-resolved from the named provider, not pinned
 

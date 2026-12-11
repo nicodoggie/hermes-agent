@@ -53,6 +53,7 @@ __all__ = [
     "Reset",
     "Rewind",
     "RoomGenerations",
+    "ServiceTierPick",
     "SessionGone",
     "SessionRuntimeRepository",
     "SessionRuntimeState",
@@ -173,6 +174,15 @@ class ReasoningPick(_Command):
 
     def payload(self) -> dict[str, Any]:
         return {"effort": self.effort}
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceTierPick(_Command):
+    """``service_tier``: the session's requested speed."""
+
+    service_tier: str
+    operation: ClassVar[str] = "service_tier"
+    _keys: ClassVar[tuple[str, ...]] = ("service_tier",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,7 +352,7 @@ class Sidebar(_Command):
 
 
 #: The closed command union of ``mutate`` and ``prepare_mutation``.
-MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
+MutationCommand = ModelPick | Branch | ReasoningPick | ServiceTierPick | Workspace | EditorMcp | EditPolicy | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
 
 
 def _editor_fingerprint(value: Any) -> str | None:
@@ -382,6 +392,18 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand | 
     if operation == "edit_policy" and set(payload) == {"policy"} and isinstance(payload["policy"], str) and payload["policy"] in {"ask", "workspace_session", "session"}:
         return EditPolicy(payload["policy"])
     return None
+
+
+def _parse_service_tier(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
+    from agent.fast_mode import parse_exact_service_tier
+
+    if set(payload) != {"service_tier"} or not isinstance(value := payload["service_tier"], str):
+        return None
+    try:
+        parse_exact_service_tier(value)
+    except ValueError:
+        return None
+    return ServiceTierPick(value)
 
 
 def _parse_compress(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
@@ -429,6 +451,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
 _PARSERS = {
     "model": _parse_model, "branch": _parse_branch, "compress": _parse_compress,
     "reasoning": _parse_policy, "workspace": _parse_policy, "editor_mcp": _parse_policy, "edit_policy": _parse_policy,
+    "service_tier": _parse_service_tier,
     "delete": _parse_transcript, "reset": _parse_transcript, "import": _parse_transcript, "rewind": _parse_transcript,
 }
 
